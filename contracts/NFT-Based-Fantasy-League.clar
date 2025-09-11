@@ -9,6 +9,13 @@
 (define-constant err-already-in-league (err u105))
 (define-constant err-league-full (err u106))
 
+(define-constant err-listing-not-found (err u107))
+(define-constant err-cannot-buy-own-listing (err u108))
+(define-constant err-player-in-league (err u109))
+(define-constant err-invalid-price (err u110))
+
+(define-data-var trading-fee-percent uint u5)
+
 (define-data-var token-id-nonce uint u1)
 (define-data-var league-id-nonce uint u1)
 (define-data-var mint-price uint u1000000)
@@ -206,6 +213,88 @@
   (begin
     (asserts! (is-eq tx-sender contract-owner) err-owner-only)
     (try! (as-contract (stx-transfer? (stx-get-balance tx-sender) tx-sender contract-owner)))
+    (ok true)
+  )
+)
+
+
+
+(define-map player-listings uint {
+  seller: principal,
+  price: uint,
+  listed-at: uint
+})
+
+(define-map marketplace-stats principal {
+  total-sales: uint,
+  total-purchases: uint
+})
+
+(define-read-only (get-player-listing (token-id uint))
+  (map-get? player-listings token-id)
+)
+
+(define-read-only (get-user-marketplace-stats (user principal))
+  (default-to { total-sales: u0, total-purchases: u0 } 
+    (map-get? marketplace-stats user))
+)
+
+(define-read-only (calculate-trading-fee (price uint))
+  (/ (* price (var-get trading-fee-percent)) u100)
+)
+
+(define-public (list-player-for-sale (token-id uint) (price uint))
+  (let ((token-owner (unwrap! (nft-get-owner? fantasy-player token-id) err-token-not-found)))
+    (asserts! (is-eq tx-sender token-owner) err-not-token-owner)
+    (asserts! (> price u0) err-invalid-price)
+    (asserts! (is-none (map-get? player-leagues token-id)) err-player-in-league)
+    (map-set player-listings token-id {
+      seller: tx-sender,
+      price: price,
+      listed-at: stacks-block-height
+    })
+    (ok true)
+  )
+)
+
+(define-public (remove-listing (token-id uint))
+  (let ((listing (unwrap! (get-player-listing token-id) err-listing-not-found)))
+    (asserts! (is-eq tx-sender (get seller listing)) err-not-token-owner)
+    (map-delete player-listings token-id)
+    (ok true)
+  )
+)
+
+(define-public (purchase-player (token-id uint))
+  (let (
+    (listing (unwrap! (get-player-listing token-id) err-listing-not-found))
+    (seller (get seller listing))
+    (price (get price listing))
+    (trading-fee (calculate-trading-fee price))
+    (seller-amount (- price trading-fee))
+    (buyer-stats (get-user-marketplace-stats tx-sender))
+    (seller-stats (get-user-marketplace-stats seller))
+  )
+    (asserts! (not (is-eq tx-sender seller)) err-cannot-buy-own-listing)
+    (try! (stx-transfer? price tx-sender seller))
+    (try! (stx-transfer? trading-fee tx-sender contract-owner))
+    (try! (nft-transfer? fantasy-player token-id seller tx-sender))
+    (map-delete player-listings token-id)
+    (map-set marketplace-stats tx-sender (merge buyer-stats {
+      total-purchases: (+ (get total-purchases buyer-stats) u1)
+    }))
+    (map-set marketplace-stats seller (merge seller-stats {
+      total-sales: (+ (get total-sales seller-stats) u1)
+    }))
+    (ok true)
+  )
+)
+
+(define-public (set-trading-fee (new-fee uint))
+  (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (<= new-fee u10) err-invalid-stats)
+    (var-set trading-fee-percent new-fee)
     (ok true)
   )
 )
