@@ -14,6 +14,12 @@
 (define-constant err-player-in-league (err u109))
 (define-constant err-invalid-price (err u110))
 
+(define-constant err-rental-not-found (err u111))
+(define-constant err-rental-expired (err u112))
+(define-constant err-rental-active (err u113))
+(define-constant err-invalid-duration (err u114))
+(define-constant err-cannot-rent-own-player (err u115))
+
 (define-data-var trading-fee-percent uint u5)
 
 (define-data-var token-id-nonce uint u1)
@@ -296,5 +302,93 @@
     (asserts! (<= new-fee u10) err-invalid-stats)
     (var-set trading-fee-percent new-fee)
     (ok true)
+  )
+)
+
+(define-map player-rentals uint {
+  renter: principal,
+  rental-price: uint,
+  rental-start: uint,
+  rental-end: uint,
+  is-active: bool
+})
+
+(define-map rental-offers uint {
+  owner: principal,
+  price-per-block: uint,
+  min-duration: uint,
+  max-duration: uint,
+  available: bool
+})
+
+(define-read-only (get-rental-offer (token-id uint))
+  (map-get? rental-offers token-id)
+)
+
+(define-read-only (get-active-rental (token-id uint))
+  (map-get? player-rentals token-id)
+)
+
+(define-read-only (is-rental-active (token-id uint))
+  (match (get-active-rental token-id)
+    rental (and (get is-active rental) (< stacks-block-height (get rental-end rental)))
+    false
+  )
+)
+
+(define-public (create-rental-offer (token-id uint) (price-per-block uint) (min-duration uint) (max-duration uint))
+  (let ((token-owner (unwrap! (nft-get-owner? fantasy-player token-id) err-token-not-found)))
+    (asserts! (is-eq tx-sender token-owner) err-not-token-owner)
+    (asserts! (not (is-rental-active token-id)) err-rental-active)
+    (asserts! (is-none (map-get? player-leagues token-id)) err-player-in-league)
+    (asserts! (> max-duration min-duration) err-invalid-duration)
+    (asserts! (> price-per-block u0) err-invalid-price)
+    (map-set rental-offers token-id {
+      owner: tx-sender,
+      price-per-block: price-per-block,
+      min-duration: min-duration,
+      max-duration: max-duration,
+      available: true
+    })
+    (ok true)
+  )
+)
+
+(define-public (rent-player (token-id uint) (duration uint))
+  (let (
+    (offer (unwrap! (get-rental-offer token-id) err-rental-not-found))
+    (owner (get owner offer))
+    (total-cost (* (get price-per-block offer) duration))
+    (rental-end-block (+ stacks-block-height duration))
+  )
+    (asserts! (get available offer) err-rental-not-found)
+    (asserts! (not (is-eq tx-sender owner)) err-cannot-rent-own-player)
+    (asserts! (>= duration (get min-duration offer)) err-invalid-duration)
+    (asserts! (<= duration (get max-duration offer)) err-invalid-duration)
+    (try! (stx-transfer? total-cost tx-sender (as-contract tx-sender)))
+    (map-set player-rentals token-id {
+      renter: tx-sender,
+      rental-price: total-cost,
+      rental-start: stacks-block-height,
+      rental-end: rental-end-block,
+      is-active: true
+    })
+    (map-set rental-offers token-id (merge offer { available: false }))
+    (ok rental-end-block)
+  )
+)
+
+(define-public (claim-rental-payment (token-id uint))
+  (let (
+    (rental (unwrap! (get-active-rental token-id) err-rental-not-found))
+    (offer (unwrap! (get-rental-offer token-id) err-rental-not-found))
+  )
+    (asserts! (is-eq tx-sender (get owner offer)) err-not-token-owner)
+    (asserts! (get is-active rental) err-rental-not-found)
+    (asserts! (>= stacks-block-height (get rental-end rental)) err-rental-active)
+    (try! (as-contract (stx-transfer? (get rental-price rental) tx-sender (get owner offer))))
+    (map-set player-rentals token-id (merge rental { is-active: false }))
+    (map-set rental-offers token-id (merge offer { available: true }))
+    (ok (get rental-price rental))
   )
 )
