@@ -20,6 +20,12 @@
 (define-constant err-invalid-duration (err u114))
 (define-constant err-cannot-rent-own-player (err u115))
 
+(define-constant err-invalid-boost (err u116))
+(define-constant err-boost-too-high (err u117))
+(define-constant err-training-active (err u118))
+
+(define-data-var training-price uint u500000)
+
 (define-data-var trading-fee-percent uint u5)
 
 (define-data-var token-id-nonce uint u1)
@@ -390,5 +396,64 @@
     (map-set player-rentals token-id (merge rental { is-active: false }))
     (map-set rental-offers token-id (merge offer { available: true }))
     (ok (get rental-price rental))
+  )
+)
+
+(define-map training-boosts uint {
+  attack-boost: uint,
+  defense-boost: uint,
+  speed-boost: uint,
+  stamina-boost: uint,
+  boost-end-block: uint
+})
+
+(define-read-only (get-training-boost (token-id uint))
+  (match (map-get? training-boosts token-id)
+    boost (if (> (get boost-end-block boost) stacks-block-height)
+      (some boost)
+      none)
+    none
+  )
+)
+
+(define-read-only (get-boosted-stats (token-id uint))
+  (let (
+    (base-stats (unwrap! (get-player-stats token-id) none))
+    (boost (get-training-boost token-id))
+  )
+    (match boost
+      active-boost (some {
+        attack: (+ (get attack base-stats) (get attack-boost active-boost)),
+        defense: (+ (get defense base-stats) (get defense-boost active-boost)),
+        speed: (+ (get speed base-stats) (get speed-boost active-boost)),
+        stamina: (+ (get stamina base-stats) (get stamina-boost active-boost)),
+        experience: (get experience base-stats),
+        position: (get position base-stats)
+      })
+      (some base-stats)
+    )
+  )
+)
+
+(define-public (train-player (token-id uint) (attack-boost uint) (defense-boost uint) (speed-boost uint) (stamina-boost uint) (duration uint))
+  (let (
+    (token-owner (unwrap! (nft-get-owner? fantasy-player token-id) err-token-not-found))
+    (total-boost (+ attack-boost defense-boost speed-boost stamina-boost))
+    (boost-end (+ stacks-block-height duration))
+  )
+    (asserts! (is-eq tx-sender token-owner) err-not-token-owner)
+    (asserts! (is-none (get-training-boost token-id)) err-training-active)
+    (asserts! (and (<= attack-boost u20) (<= defense-boost u20) (<= speed-boost u20) (<= stamina-boost u20)) err-boost-too-high)
+    (asserts! (> total-boost u0) err-invalid-boost)
+    (asserts! (and (> duration u0) (<= duration u1000)) err-invalid-duration)
+    (try! (stx-transfer? (var-get training-price) tx-sender (as-contract tx-sender)))
+    (map-set training-boosts token-id {
+      attack-boost: attack-boost,
+      defense-boost: defense-boost,
+      speed-boost: speed-boost,
+      stamina-boost: stamina-boost,
+      boost-end-block: boost-end
+    })
+    (ok boost-end)
   )
 )
